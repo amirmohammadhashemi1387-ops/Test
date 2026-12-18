@@ -100,6 +100,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   stateRef.current = state;
   const drafts = useRef<Record<string, unknown>>({});
   const testAbort = useRef<Partial<Record<ProviderId, AbortController>>>({});
+  const loadAbort = useRef<Partial<Record<ProviderId, AbortController>>>({});
+  const providerVersion = useRef<Partial<Record<ProviderId, number>>>({});
+  const invalidateProvider = useCallback((id: ProviderId) => {
+    providerVersion.current[id] = (providerVersion.current[id] ?? 0) + 1;
+    testAbort.current[id]?.abort();
+    loadAbort.current[id]?.abort();
+    delete testAbort.current[id];
+    delete loadAbort.current[id];
+  }, []);
   const chatAbort = useRef<AbortController | null>(null);
 
   const patchSlot = useCallback((id: ProviderId, fn: (s: ProviderSlot) => ProviderSlot) => {
@@ -114,6 +123,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const selectProvider = useCallback((id: ProviderId) => setState((s) => ({ ...s, selectedProvider: id })), []);
 
   const setApiKey = useCallback((id: ProviderId, key: string) => {
+    if (key.trim() !== stateRef.current.providers[id].apiKey.trim()) invalidateProvider(id);
     setState((s) => {
       const prev = s.providers[id];
       // A different key invalidates earlier health results (they were measured with another credential).
@@ -126,11 +136,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       }
       return next;
     });
-  }, []);
+  }, [invalidateProvider]);
 
   const setBaseUrl = useCallback((id: ProviderId, url: string) => {
-    patchSlot(id, (p) => ({ ...p, baseUrl: url, models: [], results: {}, progress: null }));
-  }, [patchSlot]);
+    if (url.trim() !== stateRef.current.providers[id].baseUrl.trim()) invalidateProvider(id);
+    patchSlot(id, (p) => ({ ...p, baseUrl: url, models: [], results: {}, progress: null, loading: false, loadError: undefined }));
+  }, [patchSlot, invalidateProvider]);
 
   const detectKey = useCallback((id: ProviderId): DetectResult => {
     const key = stateRef.current.providers[id].apiKey.trim();
@@ -167,15 +178,25 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     try {
       if (!apiKey) throw new KeyError("prov.err.key");
       const baseUrl = id === "custom" ? validateBase(slot.baseUrl) : providerById(id).baseUrl;
+      const version = providerVersion.current[id] ?? 0;
+      const ctrl = new AbortController();
+      loadAbort.current[id] = ctrl;
       patchSlot(id, (p) => ({ ...p, loading: true, loadError: undefined }));
-      const models = await fetchModels(apiKey, baseUrl);
+      const models = await fetchModels(apiKey, baseUrl, { signal: ctrl.signal });
+      if (providerVersion.current[id] !== version || loadAbort.current[id] !== ctrl) return false;
       patchSlot(id, (p) => {
         const results: Record<string, TestResult> = {};
         for (const m of models) if (p.results[m] && p.results[m].state !== "testing") results[m] = p.results[m];
         return { ...p, loading: false, models, results, progress: null, loadedAt: Date.now() };
       });
+      delete loadAbort.current[id];
       return true;
     } catch (e) {
+      if (loadAbort.current[id] && providerVersion.current[id] !== undefined) {
+        const ctrl = loadAbort.current[id];
+        if (ctrl?.signal.aborted) return false;
+        delete loadAbort.current[id];
+      }
       patchSlot(id, (p) => ({ ...p, loading: false, loadError: e }));
       return false;
     }
@@ -195,18 +216,21 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       patchSlot(id, (p) => ({ ...p, loadError: e }));
       return;
     }
+    const version = providerVersion.current[id] ?? 0;
     const ctrl = new AbortController();
     testAbort.current[id] = ctrl;
     patchSlot(id, (p) => ({ ...p, loadError: undefined, progress: { done: 0, total: models.length } }));
     for (let i = 0; i < models.length; i++) {
-      if (ctrl.signal.aborted) break;
+      if (ctrl.signal.aborted || providerVersion.current[id] !== version || testAbort.current[id] !== ctrl) break;
       const model = models[i];
       patchSlot(id, (p) => ({ ...p, results: { ...p.results, [model]: { state: "testing" } } }));
       try {
         await probeModel({ apiKey, baseUrl, model }, { signal: ctrl.signal });
+        if (providerVersion.current[id] !== version || testAbort.current[id] !== ctrl) break;
         patchSlot(id, (p) => ({ ...p, results: { ...p.results, [model]: { state: "ok" } } }));
         setState((s) => (s.active ? s : { ...s, active: { providerId: id, model } }));
       } catch (e) {
+        if (providerVersion.current[id] !== version || testAbort.current[id] !== ctrl) break;
         if (e instanceof ApiError && e.kind === "aborted") {
           patchSlot(id, (p) => {
             const results = { ...p.results };
@@ -219,8 +243,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       }
       patchSlot(id, (p) => ({ ...p, progress: p.progress ? { ...p.progress, done: i + 1 } : null }));
     }
-    patchSlot(id, (p) => ({ ...p, progress: null }));
-    delete testAbort.current[id];
+    if (providerVersion.current[id] === version && testAbort.current[id] === ctrl) {
+      patchSlot(id, (p) => ({ ...p, progress: null }));
+      delete testAbort.current[id];
+    }
   }, [patchSlot]);
 
   const setActive = useCallback((providerId: ProviderId, model: string) => {
@@ -306,6 +332,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const clearSession = useCallback(() => {
     chatAbort.current?.abort();
     Object.values(testAbort.current).forEach((c) => c?.abort());
+    Object.values(loadAbort.current).forEach((c) => c?.abort());
     drafts.current = {};
     setState(initialSession());
   }, []);
@@ -313,6 +340,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => () => {
     chatAbort.current?.abort();
     Object.values(testAbort.current).forEach((c) => c?.abort());
+    Object.values(loadAbort.current).forEach((c) => c?.abort());
   }, []);
 
   const healthyModels = useMemo<HealthyModel[]>(() => {
