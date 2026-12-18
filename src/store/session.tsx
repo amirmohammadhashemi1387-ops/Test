@@ -128,7 +128,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const prev = s.providers[id];
       // A different key invalidates earlier health results (they were measured with another credential).
       const changed = key.trim() !== prev.apiKey.trim();
-      const slot: ProviderSlot = { ...prev, apiKey: key, results: changed ? {} : prev.results, loadError: undefined };
+      const slot: ProviderSlot = { ...prev, apiKey: key, results: changed ? {} : prev.results, loadError: undefined, loading: changed ? false : prev.loading, progress: changed ? null : prev.progress };
       const next: Session = { ...s, providers: { ...s.providers, [id]: slot } };
       // First key entered and nothing chosen yet: use the provider's default model (same as the original app).
       if (!s.active && key.trim() && id !== "custom" && providerById(id).model) {
@@ -175,11 +175,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const slot = stateRef.current.providers[id];
     if (slot.loading) return false;
     const apiKey = slot.apiKey.trim();
+    const version = providerVersion.current[id] ?? 0;
+    const ctrl = new AbortController();
     try {
       if (!apiKey) throw new KeyError("prov.err.key");
       const baseUrl = id === "custom" ? validateBase(slot.baseUrl) : providerById(id).baseUrl;
-      const version = providerVersion.current[id] ?? 0;
-      const ctrl = new AbortController();
       loadAbort.current[id] = ctrl;
       patchSlot(id, (p) => ({ ...p, loading: true, loadError: undefined }));
       const models = await fetchModels(apiKey, baseUrl, { signal: ctrl.signal });
@@ -192,11 +192,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       delete loadAbort.current[id];
       return true;
     } catch (e) {
-      if (loadAbort.current[id] && providerVersion.current[id] !== undefined) {
-        const ctrl = loadAbort.current[id];
-        if (ctrl?.signal.aborted) return false;
-        delete loadAbort.current[id];
-      }
+      if (ctrl.signal.aborted || providerVersion.current[id] !== version) return false;
+      if (loadAbort.current[id] === ctrl) delete loadAbort.current[id];
       patchSlot(id, (p) => ({ ...p, loading: false, loadError: e }));
       return false;
     }
