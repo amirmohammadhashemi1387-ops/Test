@@ -150,6 +150,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (!found) return { kind: "none" };
     if (found === id) return { kind: "same", provider: found };
     // Move the key so it is never kept on (or sent to) the wrong provider.
+    invalidateProvider(id);
+    invalidateProvider(found);
     setState((s) => {
       const providers = { ...s.providers };
       providers[id] = { ...providers[id], apiKey: "" };
@@ -160,7 +162,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       return { ...s, providers, selectedProvider: found, active };
     });
     return { kind: "moved", provider: found };
-  }, []);
+  }, [invalidateProvider]);
 
   const resolveCreds = useCallback((m: ActiveModel | null): Creds => {
     if (!m || !m.model.trim()) throw new KeyError("chat.err.noModel");
