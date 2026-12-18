@@ -13,7 +13,10 @@ export function ModelPicker() {
   const active = state.active;
 
   const activeIsHealthy = !!active && healthyModels.some((m) => m.providerId === active.providerId && m.model === active.model);
-  const keyMissing = (id: string) => !state.providers[id as keyof typeof state.providers].apiKey.trim();
+  const keyMissing = (id: string) => {
+    const provider = state.providers[id as keyof typeof state.providers];
+    return !provider?.apiKey.trim();
+  };
 
   const label = useMemo(
     () => (active ? active.model : t("chat.modelNone")),
